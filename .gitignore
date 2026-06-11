@@ -1,0 +1,5 @@
+parlay_tickets.json
+parlay_log.csv
+parlay_state.json
+__pycache__/
+*.pyc
