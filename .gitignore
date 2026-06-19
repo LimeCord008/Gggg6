@@ -3,3 +3,8 @@ parlay_log.csv
 parlay_state.json
 __pycache__/
 *.pyc
+
+# pytest / coverage
+.pytest_cache/
+.coverage
+htmlcov/

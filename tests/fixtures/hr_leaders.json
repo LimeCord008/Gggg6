@@ -1,0 +1,12 @@
+{
+  "leagueLeaders": [
+    {
+      "leaderCategory": "homeRuns",
+      "leaders": [
+        {"rank": 1, "person": {"id": 6001, "fullName": "Max Power"}, "team": {"name": "Rockies"}},
+        {"rank": 2, "person": {"id": 6002, "fullName": "Joe Crest"}, "team": {"name": "Giants"}},
+        {"rank": 3, "person": {"id": 6099, "fullName": "Off Slate"}, "team": {"name": "Mets"}}
+      ]
+    }
+  ]
+}

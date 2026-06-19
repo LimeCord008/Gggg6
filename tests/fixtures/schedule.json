@@ -1,0 +1,40 @@
+{
+  "dates": [
+    {
+      "games": [
+        {
+          "gamePk": 4001,
+          "gameDate": "2026-06-19T23:00:00Z",
+          "status": {"abstractGameState": "Preview"},
+          "venue": {"name": "Coors Field"},
+          "teams": {
+            "home": {
+              "team": {"id": 101, "name": "Rockies"},
+              "probablePitcher": {"id": 5001, "fullName": "Gomez Aldridge"}
+            },
+            "away": {
+              "team": {"id": 102, "name": "Dodgers"},
+              "probablePitcher": {"id": 5002, "fullName": "Devon Marsh"}
+            }
+          }
+        },
+        {
+          "gamePk": 4002,
+          "gameDate": "2026-06-19T23:30:00Z",
+          "status": {"abstractGameState": "Preview"},
+          "venue": {"name": "Oracle Park"},
+          "teams": {
+            "home": {
+              "team": {"id": 201, "name": "Giants"},
+              "probablePitcher": {"id": 5003, "fullName": "Kyle Bishop"}
+            },
+            "away": {
+              "team": {"id": 202, "name": "Padres"},
+              "probablePitcher": {"id": 5004, "fullName": "Owen Pratt"}
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
