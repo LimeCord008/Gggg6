@@ -1,15 +1,23 @@
-"""Ticket validation + placement — rules enforced here, never trusted to Claude."""
+"""Ticket validation + placement — rules enforced here, never trusted to Claude.
+
+Legal leg types come from the sport adapter, so "no moneyline ever lands in a
+TOTALS ticket" holds per sport rather than against one global constant.
+"""
 
 import math
 import uuid
 
-from .config import (MAIN_TYPES, MAX_LEGS_PER_GAME, STAKE, TOTALS_TYPES)
+from . import bankroll
+from .config import MAX_LEGS_PER_GAME
 from .execution import ADAPTER
+from .staking import stake_for
 from .telegram import tg_send
 from .utils import log_row, now_iso
 
 _CONTRA = {("GTO", "GTU"), ("YRFI", "NRFI"), ("F1O", "NRFI"), ("F1O", "F1U"),
-           ("GTU", "F1O"), ("GTU", "TTO")}
+           ("GTU", "F1O"), ("GTU", "TTO"), ("P1O", "P1U"), ("GTU", "P1O")}
+
+_CARRY = ("player_id", "line", "lam", "side", "sigma", "odds_src", "edge")
 
 
 def contradictory(a, b):
@@ -21,8 +29,10 @@ def contradictory(a, b):
     return False
 
 
-def validate_and_place(proposals, by_id, tickets, family, cap, window, legs_rng):
-    allowed = TOTALS_TYPES if family == "TOTALS" else MAIN_TYPES
+def validate_and_place(proposals, by_id, tickets, family, cap, window,
+                       legs_rng, sport):
+    """sport is a SportAdapter. Returns the number of tickets actually placed."""
+    allowed = sport.legal_types(family)
     placed = 0
     for tk in proposals[:cap]:
         legs = [by_id[i] for i in tk.get("leg_ids", []) if i in by_id]
@@ -43,25 +53,35 @@ def validate_and_place(proposals, by_id, tickets, family, cap, window, legs_rng)
         if not (window[0] <= combined <= window[1]):
             log_row("STAND_DOWN", tk.get("name", "?"), f"{combined}x off window")
             continue
-        ticket = {"id": str(uuid.uuid4())[:8], "family": family,
+
+        if bankroll.limit_breached():
+            log_row("STAND_DOWN", tk.get("name", "?"), "daily loss limit")
+            continue
+        stake = stake_for(clean, combined, bankroll.balance())
+        if stake <= 0:
+            log_row("STAND_DOWN", tk.get("name", "?"), "no edge at these prices")
+            continue
+
+        ticket = {"id": str(uuid.uuid4())[:8], "sport": sport.key,
+                  "family": family,
                   "name": tk.get("name", f"{family[0]}{placed+1}"),
-                  "ts": now_iso(), "stake": STAKE, "combined": combined,
-                  "potential": round(STAKE * combined, 2),
+                  "ts": now_iso(), "stake": stake, "combined": combined,
+                  "potential": round(stake * combined, 2),
                   "legs": [{**{k: L[k] for k in ("id", "type", "pick", "game",
                                                  "game_pk", "p", "odds")},
-                            **{k: L[k] for k in ("player_id", "line", "lam",
-                                                 "side", "odds_src")
-                               if k in L},
+                            **{k: L[k] for k in _CARRY if k in L},
                             "status": "PENDING"} for L in clean],
-                  "status": "OPEN", "value": STAKE, "peak": STAKE,
+                  "status": "OPEN", "value": stake, "peak": stake,
                   "rationale": tk.get("rationale", "")}
         ADAPTER.place(ticket)
+        bankroll.debit(stake, ticket["name"])
         tickets.append(ticket)
         placed += 1
         legs_txt = "\n".join(f'  • {L["pick"]} ({L["odds"]}) — {L["game"]}'
                              for L in ticket["legs"])
-        tg_send(f'🎟 {family} "{ticket["name"]}" — {combined}x '
-                f'(${STAKE:.2f} → ${ticket["potential"]:.2f})\n{legs_txt}\n'
+        tg_send(f'🎟 [{sport.name}] {family} "{ticket["name"]}" — {combined}x '
+                f'(${stake:.2f} → ${ticket["potential"]:.2f})\n{legs_txt}\n'
                 f'{ticket["rationale"]}')
-        print(f'  placed {family} "{ticket["name"]}" {combined}x, {len(clean)} legs')
+        print(f'  placed {sport.key} {family} "{ticket["name"]}" '
+              f'{combined}x, {len(clean)} legs, ${stake:.2f}')
     return placed

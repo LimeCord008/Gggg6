@@ -1,80 +1,64 @@
 """Model backtest — grade the totals model's candidates on past slates.
 
-Run: python -m parlay_engine.backtest --days 7
+Run: python -m parlay_engine.backtest --days 7 [--sport mlb]
 
-For each past date, rebuilds the TOTALS candidate pool (NRFI/YRFI, game and
-team totals, 1st-inning lines) exactly as the live engine would and grades
-each candidate against the actual final linescore. The Claude architect step
-is skipped — this measures the model's signals, not ticket construction.
+For each past date, rebuilds the TOTALS candidate pool exactly as the live
+engine would and grades every candidate against the actual final score. The
+Claude architect step is skipped — this measures the model's signals, not
+ticket construction.
 
-HONEST CAVEAT: team and pitcher stats are fetched as of TODAY, so past
-dates see a little future information. Treat this as a sanity-check
-calibration of the model, not a rigorous point-in-time backtest.
+HONEST CAVEAT: team and pitcher stats are fetched as of TODAY, so past dates
+see a little future information. Treat this as a calibration sanity check,
+not a rigorous point-in-time backtest.
 """
 
 import argparse
 from datetime import datetime, timedelta
 
-from .config import PARK_HR
-from .data_mlb import pitcher_stats, schedule_for
 from .grader import calibration_buckets
-from .live import settle_leg
+from .sports import get_adapter
 from .utils import save_json
 
 BACKTEST_FILE = "parlay_backtest.json"
 
-_SKIP_STATES = ("Postponed", "Cancelled", "Suspended")
 
-
-def usable_finals(games):
+def usable_finals(sport, games):
     out = []
     for g in games:
-        if g["status"]["abstractGameState"] != "Final":
+        try:
+            ctx = sport.game_ctx(g)
+        except Exception:
             continue
-        if any(s in g["status"].get("detailedState", "") for s in _SKIP_STATES):
+        if ctx["state"] != "Final":
             continue
-        if not (g.get("linescore") or {}).get("innings"):
-            continue
+        if ctx["home_score"] == 0 and ctx["away_score"] == 0:
+            continue          # postponed/abandoned games report no score
         out.append(g)
     return out
 
 
-def meta_for(game):
-    """The game_meta entry build_candidates would have produced pre-game."""
-    home, away = game["teams"]["home"], game["teams"]["away"]
-    hsp = home.get("probablePitcher") or {}
-    asp = away.get("probablePitcher") or {}
-    hs, as_ = pitcher_stats(hsp.get("id")), pitcher_stats(asp.get("id"))
-    if not (hs and as_):
-        return None
-    venue = (game.get("venue") or {}).get("name", "")
-    return {"home": home["team"]["name"], "away": away["team"]["name"],
-            "home_id": home["team"]["id"], "away_id": away["team"]["id"],
-            "venue": venue, "pf": PARK_HR.get(venue, 1.0),
-            "hs": hs, "as": as_, "hsp": hsp, "asp": asp}
-
-
-def backtest(days):
-    from .model import build_totals_candidates   # late import: pulls ESPN deps
+def backtest(sport, days):
     graded = []
     for i in range(1, days + 1):
         date = (datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")
         try:
-            games = usable_finals(schedule_for(date))
+            games = usable_finals(sport, sport.schedule(date))
         except Exception as e:
             print(f"{date}: schedule fetch failed ({e}) — skipped")
             continue
-        by_pk, game_meta = {}, {}
-        for g in games:
-            m = meta_for(g)
-            if m:
-                game_meta[g["gamePk"]] = m
-                by_pk[g["gamePk"]] = g
-        cands = build_totals_candidates(game_meta)
+        if not games:
+            print(f"{date}: no completed games")
+            continue
+        _, game_meta = sport.build_candidates(games)
+        by_pk = {sport.game_id(g): g for g in games}
+        cands = sport.build_totals_candidates(game_meta)
         settled = 0
         for c in cands:
+            game = by_pk.get(c["game_pk"])
+            if game is None:
+                continue
             leg = {**c, "status": "PENDING"}
-            if settle_leg(leg, by_pk[c["game_pk"]], {}):
+            if sport.settle_leg(leg, game, {}):
                 graded.append({"date": date, "type": c["type"], "p": c["p"],
                                "pick": c["pick"], "game": c["game"],
                                "status": leg["status"]})
@@ -84,8 +68,8 @@ def backtest(days):
     return graded
 
 
-def report(graded):
-    print("\n=== TOTALS MODEL BACKTEST ===")
+def report(graded, sport):
+    print(f"\n=== {sport.name} TOTALS MODEL BACKTEST ===")
     if not graded:
         print("Nothing graded.")
         return {}
@@ -106,16 +90,19 @@ def report(graded):
               f'predicted {b["predicted"]:.3f}  actual {b["actual"]:.3f}')
     print("\nCaveat: stats are as-of-today (slight lookahead) — "
           "sanity check, not a point-in-time backtest.")
-    return {"by_type": by_type, "calibration": calib, "legs": graded}
+    return {"sport": sport.key, "by_type": by_type, "calibration": calib,
+            "legs": graded}
 
 
 def main():
     ap = argparse.ArgumentParser(description="Backtest the totals model.")
     ap.add_argument("--days", type=int, default=7,
                     help="How many past days to grade (default 7)")
+    ap.add_argument("--sport", default="mlb", help="sport key (default mlb)")
     args = ap.parse_args()
-    graded = backtest(args.days)
-    out = report(graded)
+    sport = get_adapter(args.sport)
+    graded = backtest(sport, args.days)
+    out = report(graded, sport)
     if out:
         save_json(BACKTEST_FILE, out)
         print(f"Backtest written to {BACKTEST_FILE}")

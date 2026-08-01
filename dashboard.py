@@ -11,35 +11,51 @@ import csv
 import json
 import os
 import sys
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TICKETS_FILE = "parlay_tickets.json"
 STATE_FILE = "parlay_state.json"
+BANKROLL_FILE = "parlay_bankroll.json"
 LOG_FILE = "parlay_log.csv"
 LOG_TAIL = 40
 
 CASHOUT_MULT, TRAIL_ARM_MULT, TRAIL_PCT = 4.0, 2.0, 0.30
+DAILY_LOSS_LIMIT = 2.00
+
+
+def _load(path, default):
+    if os.path.exists(path):
+        try:
+            return json.load(open(path))
+        except Exception:
+            pass
+    return default
 
 
 def read_data():
-    tickets, state, log = [], {}, []
-    if os.path.exists(TICKETS_FILE):
-        try:
-            tickets = json.load(open(TICKETS_FILE))
-        except Exception:
-            pass
-    if os.path.exists(STATE_FILE):
-        try:
-            state = json.load(open(STATE_FILE))
-        except Exception:
-            pass
+    tickets = _load(TICKETS_FILE, [])
+    state = _load(STATE_FILE, {})
+    bank = _load(BANKROLL_FILE, {})
+    log = []
     if os.path.exists(LOG_FILE):
         try:
             rows = list(csv.DictReader(open(LOG_FILE)))
             log = rows[-LOG_TAIL:][::-1]
         except Exception:
             pass
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    day = (bank.get("days") or {}).get(today, {"staked": 0.0, "returned": 0.0})
+    today_pnl = round(day.get("returned", 0.0) - day.get("staked", 0.0), 2)
+    bankroll = {"balance": bank.get("balance"), "start": bank.get("start"),
+                "high_water": bank.get("high_water"),
+                "today_pnl": today_pnl, "limit": DAILY_LOSS_LIMIT,
+                "room": round(DAILY_LOSS_LIMIT + today_pnl, 2),
+                "breached": today_pnl <= -DAILY_LOSS_LIMIT}
+
     return {"tickets": tickets, "state": state, "log": log,
+            "bankroll": bankroll,
             "thresholds": {"cash": CASHOUT_MULT, "arm": TRAIL_ARM_MULT,
                            "trail": TRAIL_PCT}}
 
@@ -107,7 +123,13 @@ header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;
 .legs .odds{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .src{font-size:10px;border:1px solid var(--border);border-radius:4px;padding:0 3px;
   color:var(--muted);vertical-align:1px}
+.edge-pos{color:var(--good-text)} .edge-neg{color:var(--status-crit)}
+.fam.sport{font-weight:700;letter-spacing:.03em}
 .chart{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px}
+.cut{font-size:11px;color:var(--muted);text-transform:uppercase;
+  letter-spacing:.04em;margin:4px 0 2px}
+.cut:not(:first-child){margin-top:14px;padding-top:12px;
+  border-top:1px solid var(--grid)}
 .row{display:grid;grid-template-columns:64px 1fr 74px;align-items:center;gap:10px;height:30px}
 .row .lbl{font-size:12px;color:var(--ink2);text-align:right}
 .row .val{font-size:12px;font-variant-numeric:tabular-nums}
@@ -136,7 +158,7 @@ tr:last-child td{border-bottom:0}
 <div class="tiles" id="tiles"></div>
 <h2>Open tickets</h2>
 <div class="cards" id="open"></div>
-<h2>P/L by family</h2>
+<h2>Settled P/L</h2>
 <div class="chart" id="chart"></div>
 <h2>Finished tickets</h2>
 <div class="wrap" id="done"></div>
@@ -151,7 +173,7 @@ const usd = v => (v < 0 ? "-$" : "$") + Math.abs(v).toFixed(2);
 const DONE = ["DEAD","WON_FULL","CASHED","KILLED"];
 const RET = t => t.status === "CASHED" ? (t.cashed ?? t.value) : t.value;
 
-function tiles(ts){
+function tiles(ts, bank){
   const open = ts.filter(t => t.status === "OPEN");
   const done = ts.filter(t => DONE.includes(t.status));
   const staked = done.reduce((a,t) => a + t.stake, 0);
@@ -159,13 +181,23 @@ function tiles(ts){
   const pnl = ret - staked;
   const hits = done.filter(t => t.status === "WON_FULL").length;
   const pulls = done.filter(t => t.status === "CASHED").length;
-  const cls = pnl > 0 ? "pnl-pos" : pnl < 0 ? "pnl-neg" : "";
-  const arrow = pnl > 0 ? "▲ " : pnl < 0 ? "▼ " : "";
-  $("tiles").innerHTML = `
+  const cls = v => v > 0 ? "pnl-pos" : v < 0 ? "pnl-neg" : "";
+  const arrow = v => v > 0 ? "▲ " : v < 0 ? "▼ " : "";
+
+  let bankTile = "";
+  if(bank && bank.balance !== null && bank.balance !== undefined){
+    const warn = bank.breached ? "🛑 limit hit — no new tickets"
+                              : `${usd(bank.room)} room to limit`;
+    bankTile = `<div class="tile"><div class="k">Bankroll</div>
+      <div class="v">${usd(bank.balance)}</div>
+      <div class="d"><span class="${cls(bank.today_pnl)}">today
+        ${arrow(bank.today_pnl)}${usd(bank.today_pnl)}</span> · ${warn}</div></div>`;
+  }
+  $("tiles").innerHTML = bankTile + `
     <div class="tile"><div class="k">Open tickets</div><div class="v">${open.length}</div>
       <div class="d">${usd(open.reduce((a,t)=>a+t.stake,0))} at risk</div></div>
     <div class="tile"><div class="k">Net P/L (settled)</div>
-      <div class="v ${cls}">${arrow}${usd(pnl)}</div>
+      <div class="v ${cls(pnl)}">${arrow(pnl)}${usd(pnl)}</div>
       <div class="d">${usd(staked)} staked → ${usd(ret)}</div></div>
     <div class="tile"><div class="k">Full hits</div><div class="v">${hits}</div>
       <div class="d">of ${done.length} finished</div></div>
@@ -188,51 +220,69 @@ function meter(t, th){
 }
 
 const ICON = {WON:"✅", LOST:"❌", PENDING:"⏳"};
+const SPORT = t => (t.sport ?? "mlb").toUpperCase();
+
+function legLine(L){
+  const edge = (L.edge === undefined || L.edge === null) ? "" :
+    ` <span class="src ${L.edge >= 0 ? "edge-pos" : "edge-neg"}">${
+      L.edge >= 0 ? "+" : ""}${(L.edge*100).toFixed(1)}%</span>`;
+  return `<li><span class="st">${ICON[L.status] ?? "⏳"}</span>
+      <span>${esc(L.pick)}</span>
+      <span class="odds">${L.odds}
+        <span class="src">${esc(L.odds_src ?? "model")}</span>${edge}</span></li>`;
+}
+
 function openCards(ts, th){
   const open = ts.filter(t => t.status === "OPEN");
   if(!open.length){ $("open").innerHTML = `<div class="empty">No open tickets.</div>`; return; }
   $("open").innerHTML = open.map(t => `
     <div class="card">
-      <div class="top"><span><span class="fam">${esc(t.family)}</span>
+      <div class="top"><span><span class="fam sport">${SPORT(t)}</span>
+        <span class="fam">${esc(t.family)}</span>
         <span class="name">${esc(t.name)}</span></span>
         <span class="mult">${t.combined}x → ${usd(t.potential)}</span></div>
       ${meter(t, th)}
-      <ul class="legs">${t.legs.map(L => `
-        <li><span class="st">${ICON[L.status] ?? "⏳"}</span>
-          <span>${esc(L.pick)}</span>
-          <span class="odds">${L.odds}
-            <span class="src">${esc(L.odds_src ?? "model")}</span></span></li>`).join("")}
-      </ul>
+      <ul class="legs">${t.legs.map(legLine).join("")}</ul>
     </div>`).join("");
 }
 
 function chart(ts){
-  const fams = ["MAIN","TOTALS","CRUNCH"];
-  const rows = fams.map(f => {
-    const ft = ts.filter(t => t.family === f && DONE.includes(t.status));
-    const pnl = ft.reduce((a,t) => a + RET(t) - t.stake, 0);
-    return {f, n: ft.length, pnl};
-  }).filter(r => r.n);
-  if(!rows.length){ $("chart").outerHTML = `<div class="empty" id="chart">No settled tickets yet.</div>`; return; }
-  const max = Math.max(...rows.map(r => Math.abs(r.pnl)), 0.1);
-  $("chart").innerHTML = rows.map(r => {
-    const w = Math.abs(r.pnl) / max * 46;           // % of half-track
-    const pos = r.pnl >= 0;
-    return `<div class="row"><span class="lbl">${r.f}</span>
-      <div class="track"><div class="zero"></div>
-        <div class="bar" style="background:var(--${pos?"pos":"neg"});
-          ${pos ? "left:50%" : `right:50%`};width:${Math.max(w,0.8)}%"
-          data-tip="${r.f}: ${usd(r.pnl)} over ${r.n} tickets"></div></div>
-      <span class="val ${r.pnl>0?"pnl-pos":r.pnl<0?"pnl-neg":""}">${usd(r.pnl)}</span>
-    </div>`;}).join("");
+  const done = ts.filter(t => DONE.includes(t.status));
+  if(!done.length){ $("chart").innerHTML = `<div class="empty">No settled tickets yet.</div>`; return; }
+  const sports = [...new Set(done.map(SPORT))];
+  const cut = (label, keys, sel) => ({label, rows: keys.map(k => {
+    const ft = done.filter(t => sel(t, k));
+    return {k, n: ft.length, pnl: ft.reduce((a,t) => a + RET(t) - t.stake, 0)};
+  }).filter(r => r.n)});
+
+  // two views of the SAME money — labelled so the totals aren't read as additive
+  const cuts = [cut("By family", ["MAIN","TOTALS","CRUNCH"],
+                    (t,k) => t.family === k)];
+  if(sports.length > 1)
+    cuts.push(cut("By sport", sports, (t,k) => SPORT(t) === k));
+
+  const all = cuts.flatMap(c => c.rows);
+  const max = Math.max(...all.map(r => Math.abs(r.pnl)), 0.1);
+  $("chart").innerHTML = cuts.filter(c => c.rows.length).map(c => `
+    <div class="cut">${c.label}</div>` + c.rows.map(r => {
+      const w = Math.abs(r.pnl) / max * 46;           // % of half-track
+      const pos = r.pnl >= 0;
+      return `<div class="row"><span class="lbl">${r.k}</span>
+        <div class="track"><div class="zero"></div>
+          <div class="bar" style="background:var(--${pos?"pos":"neg"});
+            ${pos ? "left:50%" : "right:50%"};width:${Math.max(w,0.8)}%"
+            data-tip="${r.k}: ${usd(r.pnl)} over ${r.n} tickets"></div></div>
+        <span class="val ${r.pnl>0?"pnl-pos":r.pnl<0?"pnl-neg":""}">${usd(r.pnl)}</span>
+      </div>`;}).join("")).join("");
 }
 
 function doneTable(ts){
   const done = ts.filter(t => DONE.includes(t.status)).slice().reverse();
   if(!done.length){ $("done").innerHTML = `<div class="empty">Nothing settled yet.</div>`; return; }
-  $("done").innerHTML = `<table><tr><th>Family</th><th>Ticket</th><th>Odds</th>
-    <th>Outcome</th><th>Return</th></tr>` + done.map(t => `
-    <tr><td>${esc(t.family)}</td><td>${esc(t.name)}</td><td>${t.combined}x</td>
+  $("done").innerHTML = `<table><tr><th>Sport</th><th>Family</th><th>Ticket</th>
+    <th>Odds</th><th>Outcome</th><th>Return</th></tr>` + done.map(t => `
+    <tr><td>${SPORT(t)}</td><td>${esc(t.family)}</td><td>${esc(t.name)}</td>
+      <td>${t.combined}x</td>
       <td>${{"WON_FULL":"🚀 hit in full","CASHED":"💰 rug-pulled",
              "DEAD":"💀 dead","KILLED":"🔪 killed"}[t.status]}</td>
       <td>${usd(RET(t))} on ${usd(t.stake)}</td></tr>`).join("") + "</table>";
@@ -258,7 +308,7 @@ document.addEventListener("mousemove", e => {
 async function refresh(){
   try{
     const d = await (await fetch("/data")).json();
-    tiles(d.tickets); openCards(d.tickets, d.thresholds);
+    tiles(d.tickets, d.bankroll); openCards(d.tickets, d.thresholds);
     chart(d.tickets); doneTable(d.tickets); logTable(d.log);
     $("updated").textContent = "updated " + new Date().toLocaleTimeString();
   }catch(e){ $("updated").textContent = "fetch failed — is the engine dir correct?"; }
@@ -277,6 +327,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in ("/", "/index.html"):
             body = PAGE.encode()
             ctype = "text/html; charset=utf-8"
+        elif self.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
         else:
             self.send_error(404)
             return
