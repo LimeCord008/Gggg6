@@ -3,3 +3,6 @@ parlay_log.csv
 parlay_state.json
 __pycache__/
 *.pyc
+parlay_report.json
+parlay_backtest.json
+.pytest_cache/
